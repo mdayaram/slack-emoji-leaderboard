@@ -143,7 +143,7 @@ def get_emojis(from_cache: true)
 
     loop do
       response = http.post(url, form: params)
-      if response.error && response.code == 429
+      if response.error && response.status == 429
         sleep(1)
       else
         break

@@ -184,60 +184,151 @@ end
 #   "can_delete": false,
 #   "synonyms": []
 # }
-def leaderboard_stats(emojis, top_num = nil, since = 0)
-  log("")
-
+def compute_leaderboard(emojis, top_num, since)
   emojis = emojis.select { |e| e["created"] >= since }
+  by_person = emojis.group_by { |e| e["user_id"] }
 
-  by_person = emojis.group_by { |e| e["user_display_name"] }
-  if !top_num.nil? && by_person.size < top_num
-    top_num = nil
-  end
+  requested_top = top_num
+  requested_top = nil if !requested_top.nil? && by_person.size < requested_top
+  effective_top = requested_top || by_person.size
 
-  log("Showing #{top_num.nil? ? "all" : "the top " + top_num.to_s} emoji uploaders since #{Time.at(since)}:\n\n")
-
-  top_num ||= by_person.size
   count_by_person = by_person.map { |k, v| [k, v.size] }.sort_by { |a| -a.last }
 
   distinct_counts = count_by_person.map(&:last).uniq
-  if top_num < distinct_counts.size
-    cutoff_count = distinct_counts[top_num - 1]
+  if effective_top < distinct_counts.size
+    cutoff_count = distinct_counts[effective_top - 1]
     count_by_person = count_by_person.select { |a| a.last >= cutoff_count }
   end
 
-  message = ""
+  rows = []
   current_rank = 1
   previous_count = nil
-
-  count_by_person.each do |v|
-    user = v[0]
-    count = v[1]
-
-    if previous_count && count != previous_count
-      current_rank += 1
-    end
-
-    message += "#{current_rank}) @#{user}: #{count}\n"
+  count_by_person.each do |user_id, count|
+    current_rank += 1 if previous_count && count != previous_count
+    display_name = by_person[user_id].first["user_display_name"]
+    rows << { rank: current_rank, user_id: user_id, display_name: display_name, count: count }
     previous_count = count
   end
-  log(message)
 
-  top_emojis = []
-  count_by_person.map(&:first).each do |person|
-    top_emojis += by_person[person]
-  end
+  top_emojis = count_by_person.flat_map { |uid, _| by_person[uid] }
 
-  message = "\n"
-  top_emojis.each do |e|
-    message += ":#{e["name"]}: "
+  { rows: rows, top_emojis: top_emojis, requested_top: requested_top, since: since }
+end
+
+def format_leaderboard_rows(rows, style:)
+  rows.map { |r|
+    label = style == :slack ? "<@#{r[:user_id]}>" : "@#{r[:display_name]}"
+    "#{r[:rank]}) #{label}: #{r[:count]}"
+  }.join("\n")
+end
+
+def format_emoji_list(emojis)
+  emojis.map { |e| ":#{e["name"]}:" }.join(" ")
+end
+
+def print_leaderboard(result)
+  log("")
+  label = result[:requested_top].nil? ? "all" : "the top #{result[:requested_top]}"
+  log("Showing #{label} emoji uploaders since #{Time.at(result[:since])}:\n\n")
+  log(format_leaderboard_rows(result[:rows], style: :handle))
+  log("")
+  log(format_emoji_list(result[:top_emojis]))
+end
+
+def slack_post(endpoint, params = {})
+  url = File.join(slack_domain, "api/#{endpoint}")
+  params = { token: slack_param_token }.merge(params)
+  cookies = { d: slack_cookie_d }
+  http = HTTPX.plugin(:cookies).with_cookies(cookies)
+
+  response = http.post(url, form: params)
+  raise "request failed! #{response.error}: #{response.body.to_s}" if response.error
+
+  parsed = JSON.parse(response.body.to_s)
+  raise "Slack API error (#{endpoint}): #{parsed["error"] || parsed.inspect}" unless parsed["ok"]
+  parsed
+end
+
+def lookup_channel_id(name)
+  cursor = nil
+  loop do
+    params = { limit: 200, types: "public_channel,private_channel" }
+    params[:cursor] = cursor if cursor
+    parsed = slack_post("conversations.list", params)
+    parsed["channels"].each do |c|
+      return c["id"] if c["name"] == name
+    end
+    cursor = parsed.dig("response_metadata", "next_cursor").to_s
+    return nil if cursor.empty?
+    sleep(0.1)
   end
-  log(message)
+end
+
+def lookup_user_id(name)
+  cursor = nil
+  loop do
+    params = { limit: 200 }
+    params[:cursor] = cursor if cursor
+    parsed = slack_post("users.list", params)
+    parsed["members"].each do |m|
+      next if m["deleted"]
+      profile = m["profile"] || {}
+      return m["id"] if m["name"] == name ||
+                       profile["display_name"] == name ||
+                       profile["display_name_normalized"] == name
+    end
+    cursor = parsed.dig("response_metadata", "next_cursor").to_s
+    return nil if cursor.empty?
+    sleep(0.1)
+  end
+end
+
+def open_dm(user_id)
+  slack_post("conversations.open", users: user_id).dig("channel", "id")
+end
+
+def resolve_post_target(target)
+  target = "#emojis" if target.nil?
+
+  if target.start_with?("#")
+    name = target[1..]
+    channel_id = lookup_channel_id(name)
+    raise "Channel ##{name} not found." if channel_id.nil?
+    { channel_id: channel_id, display: "##{name}" }
+  elsif target.start_with?("@")
+    name = target[1..]
+    user_id = lookup_user_id(name)
+    raise "User @#{name} not found." if user_id.nil?
+    { channel_id: open_dm(user_id), display: "@#{name} (DM)" }
+  else
+    raise "Unknown --post target: #{target} (expected #channel or @user)"
+  end
+end
+
+def confirm?(prompt)
+  print prompt
+  $stdout.flush
+  answer = $stdin.gets.to_s.strip.downcase
+  answer == "y" || answer == "yes"
+end
+
+def read_preamble
+  print "Preamble (one line, enter to finish): "
+  $stdout.flush
+  content = $stdin.gets.to_s.strip
+  content.empty? ? nil : content
+end
+
+def post_to_slack(channel_id, text)
+  slack_post("chat.postMessage", channel: channel_id, text: text)
 end
 
 def main!
   top_num = nil
   since = 0
   from_cache = true
+  should_post = false
+  post_target = nil
 
   OptionParser.new do |opt|
     opt.banner = "Usage: ./main.rb [--weeks 1 --top 5]"
@@ -265,10 +356,34 @@ def main!
     opt.on("--cache-bust", "Skip the cache even if it exists and query Slack.") do |_|
       from_cache = false
     end
+
+    opt.on("--post [TARGET]", "After printing, ask to post to Slack. TARGET defaults to #emojis. Use #channel or @user (DM).") do |o|
+      should_post = true
+      post_target = o
+    end
   end.parse!
 
   all_emojis = get_emojis(from_cache: from_cache)
-  leaderboard_stats(all_emojis, top_num, since)
+  result = compute_leaderboard(all_emojis, top_num, since)
+  print_leaderboard(result)
+
+  return unless should_post
+
+  target = resolve_post_target(post_target)
+  return unless confirm?("\nPost leaderboard to #{target[:display]}? (y/N) ")
+
+  preamble = read_preamble
+  if preamble.nil?
+    log("Preamble was empty — aborting post.")
+    return
+  end
+
+  body = format_leaderboard_rows(result[:rows], style: :slack)
+  emojis_line = format_emoji_list(result[:top_emojis])
+  message = "#{preamble}\n\n#{body}\n\n#{emojis_line}"
+
+  post_to_slack(target[:channel_id], message)
+  log("Posted to #{target[:display]}.")
 end
 
 main!

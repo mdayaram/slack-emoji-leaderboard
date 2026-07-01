@@ -287,6 +287,37 @@ def open_dm(user_id)
   slack_post("conversations.open", users: user_id).dig("channel", "id")
 end
 
+def get_channel_members(channel_id)
+  members = []
+  cursor = nil
+  loop do
+    params = { channel: channel_id, limit: 200 }
+    params[:cursor] = cursor if cursor
+    parsed = slack_post("conversations.members", params)
+    members.concat(parsed["members"] || [])
+    cursor = parsed.dig("response_metadata", "next_cursor").to_s
+    break if cursor.empty?
+    sleep(0.1)
+  end
+  members
+end
+
+# Invites users to a channel one at a time so a single failure (e.g. a
+# deactivated account that can no longer be invited) doesn't block the rest.
+# Returns a list of [user_id, error_message] for any that could not be invited.
+def invite_to_channel(channel_id, user_ids)
+  failures = []
+  user_ids.each do |uid|
+    begin
+      slack_post("conversations.invite", channel: channel_id, users: uid)
+    rescue => e
+      failures << [uid, e.message]
+    end
+    sleep(0.2)
+  end
+  failures
+end
+
 def resolve_post_target(target)
   target = "#emojis" if target.nil?
 
@@ -294,12 +325,12 @@ def resolve_post_target(target)
     name = target[1..]
     channel_id = lookup_channel_id(name)
     raise "Channel ##{name} not found." if channel_id.nil?
-    { channel_id: channel_id, display: "##{name}" }
+    { channel_id: channel_id, display: "##{name}", type: :channel }
   elsif target.start_with?("@")
     name = target[1..]
     user_id = lookup_user_id(name)
     raise "User @#{name} not found." if user_id.nil?
-    { channel_id: open_dm(user_id), display: "@#{name} (DM)" }
+    { channel_id: open_dm(user_id), display: "@#{name} (DM)", type: :dm }
   else
     raise "Unknown --post target: #{target} (expected #channel or @user)"
   end
@@ -430,6 +461,29 @@ def main!
   body = format_leaderboard_rows(result[:rows], style: :slack)
   emojis_line = format_emoji_list(result[:top_emojis])
   message = "#{preamble}\n\n#{body}\n\n#{emojis_line}"
+
+  # We mention everyone on the leaderboard. If any of them aren't in the target
+  # channel, Slack shows a broken "invite them?" prompt on API-posted messages,
+  # so offer to invite them ourselves before posting.
+  if target[:type] == :channel
+    name_by_id = result[:rows].to_h { |r| [r[:user_id], r[:display_name]] }
+    non_members = result[:rows].map { |r| r[:user_id] } - get_channel_members(target[:channel_id])
+
+    unless non_members.empty?
+      log("\nThe following people are not currently in #{target[:display]}:")
+      non_members.each { |id| log("  - #{name_by_id[id] || id}") }
+
+      if confirm?("Invite them? (y/N) ")
+        failures = invite_to_channel(target[:channel_id], non_members)
+        invited = non_members.size - failures.size
+        log("Invited #{invited} #{invited == 1 ? "person" : "people"} to #{target[:display]}.")
+        unless failures.empty?
+          log("Could not invite #{failures.size}:")
+          failures.each { |id, err| log("  - #{name_by_id[id] || id}: #{err}") }
+        end
+      end
+    end
+  end
 
   post_to_slack(target[:channel_id], message)
   log("Posted to #{target[:display]}.")

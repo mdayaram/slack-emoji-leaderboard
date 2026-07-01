@@ -319,8 +319,57 @@ def read_preamble
   content.empty? ? nil : content
 end
 
+# Slack silently splits any message longer than ~4000 characters into multiple
+# messages, breaking at an arbitrary point (often mid-emoji). We split ourselves
+# on whitespace/newline boundaries so tokens like :emoji: stay intact, keeping a
+# safety margin under the limit.
+SLACK_MESSAGE_LIMIT = 3900
+
+# Splits text into chunks that each stay under +limit+ characters, breaking only
+# on newline or space boundaries so no token (e.g. a space-separated :emoji:) is
+# split apart.
+def split_for_slack(text, limit: SLACK_MESSAGE_LIMIT)
+  # Build a list of [separator_before, atom] pairs. A line is a single atom
+  # unless it's over the limit, in which case it's broken into words.
+  atoms = []
+  text.split("\n", -1).each_with_index do |line, li|
+    line_sep = li.zero? ? "" : "\n"
+    if line.length <= limit
+      atoms << [line_sep, line]
+    else
+      line.split(" ").each_with_index do |word, wi|
+        atoms << [wi.zero? ? line_sep : " ", word]
+      end
+    end
+  end
+
+  chunks = []
+  current = +""
+  atoms.each do |sep, atom|
+    if current.empty?
+      current << atom
+    elsif current.length + sep.length + atom.length <= limit
+      current << sep << atom
+    else
+      chunks << current
+      current = +atom # drop the leading separator when starting a fresh chunk
+    end
+  end
+  chunks << current unless current.empty?
+  chunks
+end
+
+# Posts text to Slack, splitting long messages into a first channel message plus
+# continuation replies threaded under it.
 def post_to_slack(channel_id, text)
-  slack_post("chat.postMessage", channel: channel_id, text: text)
+  chunks = split_for_slack(text)
+  first = slack_post("chat.postMessage", channel: channel_id, text: chunks.first)
+  thread_ts = first["ts"]
+
+  chunks.drop(1).each do |chunk|
+    slack_post("chat.postMessage", channel: channel_id, text: chunk, thread_ts: thread_ts)
+    sleep(0.5)
+  end
 end
 
 def main!

@@ -10,7 +10,7 @@ This is a Ruby script that generates a leaderboard of Slack emoji uploaders by s
 
 - **Single-file application**: All functionality is contained in `main.rb`
 - **Data flow**: Slack API → Local cache → Leaderboard generation
-- **Authentication**: Uses browser session tokens (`SLACK_PARAM_TOKEN`) and cookies (`SLACK_COOKIE_D`)
+- **Authentication**: Uses browser session tokens (`SLACK_PARAM_TOKEN`) and the full browser Cookie header (`SLACK_COOKIE_HEADER`)
 - **Caching system**: Daily cache files stored in `cache/YYYY-MM-DD/` to avoid repeated API calls
 - **Rate limiting**: Built-in delays and retry logic for 429 responses
 
@@ -41,6 +41,9 @@ cp env.sample .env
 
 # Force refresh cache
 ./main.rb --cache-bust
+
+# Post the leaderboard to Slack (defaults to #emojis; also #channel or @user)
+./main.rb --weeks 2 --top 10 --post
 ```
 
 ### Ruby version management
@@ -52,20 +55,26 @@ The project requires Ruby 3.3.6 (specified in `.tool-versions`). Use a Ruby vers
 Users must manually extract authentication tokens from browser developer tools:
 1. Navigate to Slack → Customize Workplace
 2. Open developer tools, find `adminList` network request
-3. Extract `token` from request body and `d` cookie value
-4. Set `SLACK_DOMAIN`, `SLACK_PARAM_TOKEN`, and `SLACK_COOKIE_D` in `.env`
+3. Extract `token` from request body and the entire `Cookie` request header
+4. Set `SLACK_DOMAIN`, `SLACK_PARAM_TOKEN`, and `SLACK_COOKIE_HEADER` in `.env`
+
+Slack uses Device Bound Session Credentials (DBSC): the `d` cookie alone gets a 403 with a `secure-session-challenge` header. The full Cookie header includes the short-lived bound cookies, so it must be sent verbatim and refreshed shortly before any run that hits the Slack API (cache miss, `--cache-bust`, or `--post`).
 
 ### API Endpoints Used
 - `api/emoji.adminList`: Paginated emoji data with uploader information
-- `api/users.list`: User ID to display name mapping (legacy, now redundant)
+- `api/users.list`: Resolves `@user` targets for `--post` (also used by the legacy, now-redundant user ID map)
+- `api/conversations.list`, `api/conversations.open`: Resolve `#channel` and DM targets for `--post`
+- `api/conversations.members`, `api/conversations.invite`: Invite leaderboard members not in the target channel
+- `api/chat.postMessage`: Post the leaderboard, splitting long messages into threaded continuations
 
 ### Data Processing
 - Filters out emoji aliases to avoid double-counting
 - Groups emojis by uploader display name
 - Supports time-based filtering and top-N results
 - Displays both leaderboard and uploaded emoji names
+- Optionally posts the result to Slack with `--post`
 
 ## Environment Variables
 - `SLACK_DOMAIN`: Your Slack workspace domain (e.g., "mycompany.slack.com")
 - `SLACK_PARAM_TOKEN`: Session token from browser (starts with "xoxc-")
-- `SLACK_COOKIE_D`: Session cookie from browser (starts with "xoxd-")
+- `SLACK_COOKIE_HEADER`: Entire `Cookie` request header from the browser (includes `d=xoxd-...`)

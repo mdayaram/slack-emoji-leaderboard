@@ -15,8 +15,8 @@ def slack_param_token
   ENV["SLACK_PARAM_TOKEN"]
 end
 
-def slack_cookie_d
-  ENV["SLACK_COOKIE_D"]
+def slack_cookie_header
+  ENV["SLACK_COOKIE_HEADER"]
 end
 
 def slack_domain
@@ -24,9 +24,17 @@ def slack_domain
 end
 
 def verify_env!
-  if slack_param_token.to_s.empty? || slack_cookie_d.to_s.empty?
-    raise "Please set environment variables for slack auth."
+  if slack_param_token.to_s.empty? || slack_cookie_header.to_s.empty?
+    raise "Please set SLACK_PARAM_TOKEN and SLACK_COOKIE_HEADER for slack auth."
   end
+end
+
+# Slack's sessions are bound to the browser (Device Bound Session
+# Credentials), so the `d` cookie alone gets a 403. Send the browser's
+# entire Cookie header verbatim, which includes the short-lived bound
+# cookies alongside `d`.
+def slack_http
+  HTTPX.with(headers: { "cookie" => slack_cookie_header.strip })
 end
 
 def cache_dir
@@ -57,8 +65,7 @@ def get_user_id_map(from_cache: true)
     limit: 100,
   }
   
-  cookies = { d: slack_cookie_d }
-  http = HTTPX.plugin(:cookies).with_cookies(cookies)
+  http = slack_http
 
   query_bar = pbar!("Fetching user info from Slack")
   members = []
@@ -117,9 +124,8 @@ def get_emojis(from_cache: true)
     sort_by: "name",
     sort_dir: "asc",
   }
-  cookies = { d: slack_cookie_d }
 
-  http = HTTPX.plugin(:cookies).with_cookies(cookies)
+  http = slack_http
 
   emojis_bar = pbar!("Fetching emojis from slack")
 
@@ -238,8 +244,7 @@ end
 def slack_post(endpoint, params = {})
   url = File.join(slack_domain, "api/#{endpoint}")
   params = { token: slack_param_token }.merge(params)
-  cookies = { d: slack_cookie_d }
-  http = HTTPX.plugin(:cookies).with_cookies(cookies)
+  http = slack_http
 
   response = http.post(url, form: params)
   raise "request failed! #{response.error}: #{response.body.to_s}" if response.error

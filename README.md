@@ -3,6 +3,25 @@ Slack Emoji Leaderboard
 
 Who has uploaded the most emoji's to slack this week? Now you can finally know!
 
+> [!WARNING]
+> **This script no longer works as of December 2026.**
+>
+> Every API request now gets an HTTP `403` with a `secure-session-challenge`
+> response header, even with freshly copied credentials and even for
+> `auth.test`. That header belongs to Chrome's
+> [Device Bound Session Credentials (DBSC)](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials),
+> which Slack appears to have turned on. With DBSC, the `d` session cookie only
+> works alongside a short-lived proof signed by a key that never leaves the
+> browser. Copying the cookie out of dev tools and replaying it from a script
+> (the approach described below) no longer passes Slack's check.
+>
+> Possible workarounds, none of them verified yet:
+>
+> - Copy the token and `d` cookie from a browser without DBSC (e.g. Firefox).
+> - Use an official Slack app token. Note that the standard `emoji.list` API
+>   doesn't include who uploaded each emoji; only the Enterprise Grid
+>   `admin.emoji.list` API does.
+
 ## Requirements
 
 Ruby 3.3.6

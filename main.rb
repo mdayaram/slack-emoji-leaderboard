@@ -23,6 +23,13 @@ def slack_domain
   "https://#{ENV["SLACK_DOMAIN"]}"
 end
 
+# Users listed here (by email, since handles can change) are never invited to
+# the target channel when posting, even if they're not in it. They are still
+# @-mentioned in the leaderboard.
+def no_invite_emails
+  ENV["SLACK_NO_CHANNEL_INVITE"].to_s.split(/[\s,]+/).reject(&:empty?).map(&:downcase).uniq
+end
+
 def verify_env!
   if slack_param_token.to_s.empty? || slack_cookie_header.to_s.empty?
     raise "Please set SLACK_PARAM_TOKEN and SLACK_COOKIE_HEADER for slack auth."
@@ -241,6 +248,17 @@ def print_leaderboard(result)
   log(format_emoji_list(result[:top_emojis]))
 end
 
+# Raised when Slack responds with ok: false. +error+ is Slack's error code
+# (e.g. "users_not_found") so callers can handle specific failures.
+class SlackApiError < StandardError
+  attr_reader :error
+
+  def initialize(endpoint, error)
+    @error = error
+    super("Slack API error (#{endpoint}): #{error}")
+  end
+end
+
 def slack_post(endpoint, params = {})
   url = File.join(slack_domain, "api/#{endpoint}")
   params = { token: slack_param_token }.merge(params)
@@ -250,7 +268,7 @@ def slack_post(endpoint, params = {})
   raise "request failed! #{response.error}: #{response.body.to_s}" if response.error
 
   parsed = JSON.parse(response.body.to_s)
-  raise "Slack API error (#{endpoint}): #{parsed["error"] || parsed.inspect}" unless parsed["ok"]
+  raise SlackApiError.new(endpoint, parsed["error"] || parsed.inspect) unless parsed["ok"]
   parsed
 end
 
@@ -286,6 +304,44 @@ def lookup_user_id(name)
     return nil if cursor.empty?
     sleep(0.1)
   end
+end
+
+# Resolves emails to Slack user IDs with users.lookupByEmail, caching results
+# per day so each email is looked up at most once a day. Emails with no Slack
+# user (e.g. a typo) are warned about and skipped; they aren't cached, so a
+# corrected or newly created account is picked up on the next run.
+#
+# Any other failure raises. This list protects people from being invited, so a
+# lookup that can't be trusted must abort the post rather than silently drop
+# someone's protection.
+def lookup_user_ids_by_email(emails, from_cache: true)
+  cache_file = cache_dir.join("email_user_ids.json")
+  id_by_email = from_cache && cache_file.exist? ? JSON.parse(cache_file.read) : {}
+
+  missing = emails - id_by_email.keys
+  missing.each do |email|
+    begin
+      id_by_email[email] = slack_post("users.lookupByEmail", email: email).dig("user", "id")
+    rescue SlackApiError => e
+      raise_lookup_failure(email, e) unless e.error == "users_not_found"
+      log("Warning: no Slack user found for #{email} in SLACK_NO_CHANNEL_INVITE.")
+    rescue => e
+      raise_lookup_failure(email, e)
+    end
+    sleep(0.1)
+  end
+
+  if missing.any? { |email| id_by_email.key?(email) }
+    cache_dir.mkpath
+    cache_file.open("w") { |f| f.write(JSON.pretty_generate(id_by_email)) }
+  end
+
+  emails.filter_map { |email| id_by_email[email] }
+end
+
+def raise_lookup_failure(email, error)
+  raise "Could not look up #{email} from SLACK_NO_CHANNEL_INVITE (#{error.message}). " \
+        "Aborting before posting so nobody on that list is invited by mistake."
 end
 
 def open_dm(user_id)
@@ -469,18 +525,25 @@ def main!
 
   # We mention everyone on the leaderboard. If any of them aren't in the target
   # channel, Slack shows a broken "invite them?" prompt on API-posted messages,
-  # so offer to invite them ourselves before posting.
+  # so offer to invite them ourselves before posting. People listed in
+  # SLACK_NO_CHANNEL_INVITE are never invited.
   if target[:type] == :channel
     name_by_id = result[:rows].to_h { |r| [r[:user_id], r[:display_name]] }
     non_members = result[:rows].map { |r| r[:user_id] } - get_channel_members(target[:channel_id])
+    # Only spend lookups when someone would actually be invited.
+    skipped = non_members.empty? ? [] : non_members & lookup_user_ids_by_email(no_invite_emails, from_cache: from_cache)
+    to_invite = non_members - skipped
 
     unless non_members.empty?
       log("\nThe following people are not currently in #{target[:display]}:")
-      non_members.each { |id| log("  - #{name_by_id[id] || id}") }
+      non_members.each do |id|
+        note = skipped.include?(id) ? " (will not be invited: in SLACK_NO_CHANNEL_INVITE)" : ""
+        log("  - #{name_by_id[id] || id}#{note}")
+      end
 
-      if confirm?("Invite them? (y/N) ")
-        failures = invite_to_channel(target[:channel_id], non_members)
-        invited = non_members.size - failures.size
+      if !to_invite.empty? && confirm?("Invite them? (y/N) ")
+        failures = invite_to_channel(target[:channel_id], to_invite)
+        invited = to_invite.size - failures.size
         log("Invited #{invited} #{invited == 1 ? "person" : "people"} to #{target[:display]}.")
         unless failures.empty?
           log("Could not invite #{failures.size}:")

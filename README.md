@@ -47,6 +47,9 @@ browsing Slack's emoji page.  Use the following steps to get them yourself:
    so if you start getting `403` errors, copy fresh values and try again.
    Emoji data is cached per day in `cache/YYYY-MM-DD/`, so later runs on the
    same day only need fresh values if you use `--cache-bust` or `--post`.
+6) Optional: set `SLACK_NO_CHANNEL_INVITE` to a comma-separated list of the
+   Slack emails of people who should never be invited to the channel by
+   `--post`. They're still @-mentioned in the leaderboard.
 
 Then make sure to bundle install and you're ready to go!
 

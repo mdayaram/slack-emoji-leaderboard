@@ -65,6 +65,7 @@ Slack uses Device Bound Session Credentials (DBSC): the `d` cookie alone gets a 
 - `api/users.list`: Resolves `@user` targets for `--post` (also used by the legacy, now-redundant user ID map)
 - `api/conversations.list`, `api/conversations.open`: Resolve `#channel` and DM targets for `--post`
 - `api/conversations.members`, `api/conversations.invite`: Invite leaderboard members not in the target channel
+- `api/users.lookupByEmail`: Resolve `SLACK_NO_CHANNEL_INVITE` emails to user IDs (only when someone would be invited; cached daily in `email_user_ids.json`, and any error other than `users_not_found` aborts the post)
 - `api/chat.postMessage`: Post the leaderboard, splitting long messages into threaded continuations
 
 ### Data Processing
@@ -78,3 +79,4 @@ Slack uses Device Bound Session Credentials (DBSC): the `d` cookie alone gets a 
 - `SLACK_DOMAIN`: Your Slack workspace domain (e.g., "mycompany.slack.com")
 - `SLACK_PARAM_TOKEN`: Session token from browser (starts with "xoxc-")
 - `SLACK_COOKIE_HEADER`: Entire `Cookie` request header from the browser (includes `d=xoxd-...`)
+- `SLACK_NO_CHANNEL_INVITE` (optional): Comma-separated emails of users who are never invited to the target channel by `--post` (they are still @-mentioned)

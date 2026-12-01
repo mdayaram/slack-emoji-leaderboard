@@ -532,20 +532,18 @@ def main!
     non_members = result[:rows].map { |r| r[:user_id] } - get_channel_members(target[:channel_id])
     # Only spend lookups when someone would actually be invited.
     skipped = non_members.empty? ? [] : non_members & lookup_user_ids_by_email(no_invite_emails, from_cache: from_cache)
-    non_members -= skipped
-
-    unless skipped.empty?
-      log("\nNot inviting (listed in SLACK_NO_CHANNEL_INVITE):")
-      skipped.each { |id| log("  - #{name_by_id[id] || id}") }
-    end
+    to_invite = non_members - skipped
 
     unless non_members.empty?
       log("\nThe following people are not currently in #{target[:display]}:")
-      non_members.each { |id| log("  - #{name_by_id[id] || id}") }
+      non_members.each do |id|
+        note = skipped.include?(id) ? " (will not be invited: in SLACK_NO_CHANNEL_INVITE)" : ""
+        log("  - #{name_by_id[id] || id}#{note}")
+      end
 
-      if confirm?("Invite them? (y/N) ")
-        failures = invite_to_channel(target[:channel_id], non_members)
-        invited = non_members.size - failures.size
+      if !to_invite.empty? && confirm?("Invite them? (y/N) ")
+        failures = invite_to_channel(target[:channel_id], to_invite)
+        invited = to_invite.size - failures.size
         log("Invited #{invited} #{invited == 1 ? "person" : "people"} to #{target[:display]}.")
         unless failures.empty?
           log("Could not invite #{failures.size}:")

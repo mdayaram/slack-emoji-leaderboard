@@ -3,24 +3,14 @@ Slack Emoji Leaderboard
 
 Who has uploaded the most emoji's to slack this week? Now you can finally know!
 
-> [!WARNING]
-> **This script no longer works as of December 2026.**
->
-> Every API request now gets an HTTP `403` with a `secure-session-challenge`
-> response header, even with freshly copied credentials and even for
-> `auth.test`. That header belongs to Chrome's
-> [Device Bound Session Credentials (DBSC)](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials),
-> which Slack appears to have turned on. With DBSC, the `d` session cookie only
-> works alongside a short-lived proof signed by a key that never leaves the
-> browser. Copying the cookie out of dev tools and replaying it from a script
-> (the approach described below) no longer passes Slack's check.
->
-> Possible workarounds, none of them verified yet:
->
-> - Copy the token and `d` cookie from a browser without DBSC (e.g. Firefox).
-> - Use an official Slack app token. Note that the standard `emoji.list` API
->   doesn't include who uploaded each emoji; only the Enterprise Grid
->   `admin.emoji.list` API does.
+> [!NOTE]
+> Slack now binds browser sessions to the device using Chrome's
+> [Device Bound Session Credentials (DBSC)](https://developer.chrome.com/docs/web-platform/device-bound-session-credentials).
+> Sending only the `d` cookie gets an HTTP `403` with a
+> `secure-session-challenge` header. The script now sends the browser's
+> entire `Cookie` header instead, which includes the short-lived bound
+> cookies. Because those expire within minutes, copy fresh values right
+> before any run that needs to talk to Slack (see Setup below).
 
 ## Requirements
 
@@ -39,7 +29,7 @@ Slack's API. Copy the sample file over to a `.env` file:
 cp env.sample .env
 ```
 
-And fill in the two values with the appropriate token and cookie that you get from
+And fill in the values with the appropriate token and cookie header that you get from
 Slack. This is a bit hacky because I wanted to avoid having to make a specific API
 key or Slack App or Robot, so I just get these values from the Chrome inspector when
 browsing Slack's emoji page.  Use the following steps to get them yourself:
@@ -47,9 +37,16 @@ browsing Slack's emoji page.  Use the following steps to get them yourself:
 1) In Slack, go to the main Slack menu -> Customize Workplace
 2) On the given page, open up developer tools and look at the
    network requests. Specifically inspect the `adminList` request.
-3) From there, you can grab the `token` value from the request body and
-   the value of the cookie named `d`.
-4) Set those values in your `.env` file.
+3) From there, grab the `token` value from the request body and the
+   entire `Cookie` request header (under "Request Headers").
+4) Set those values in your `.env` file as `SLACK_PARAM_TOKEN` and
+   `SLACK_COOKIE_HEADER`, along with your workspace domain as `SLACK_DOMAIN`
+   (e.g. `mycompany.slack.com`). Wrap the cookie in single quotes so `$` or `"`
+   characters in it aren't interpreted.
+5) Run the script soon after: part of the cookie expires within minutes,
+   so if you start getting `403` errors, copy fresh values and try again.
+   Emoji data is cached per day in `cache/YYYY-MM-DD/`, so later runs on the
+   same day only need fresh values if you use `--cache-bust` or `--post`.
 
 Then make sure to bundle install and you're ready to go!
 
@@ -62,9 +59,13 @@ bundle install
 ```
 ./main.rb --help
 Usage: ./main.rb [--weeks 1 --top 5]
+        --days NUM                   How many days ago to check for emoji uploads. Defaults to all time.
         --weeks NUM                  How many weeks ago to check for emoji uploads. Defaults to all time.
         --years NUM                  How many years ago to check for emoji uploads. Defaults to all time.
+        --since DATE                 YYYY-MM-DD Emoji uploads since the given date starting at 12am. Default to all time.
         --top NUM                    Show the top NUM uploaders, defaults to displaying all.
+        --cache-bust                 Skip the cache even if it exists and query Slack.
+        --post [TARGET]              After printing, ask to post to Slack. TARGET defaults to #emojis. Use #channel or @user (DM).
 ```
 
 Example run:
